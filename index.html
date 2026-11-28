@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>School Bell Control</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/mqtt@5.10.4/dist/mqtt.min.js" defer></script>
+  <script src="config.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="School Bell Control home">
+      <span class="brand-mark" aria-hidden="true">B</span>
+      <span>School Bell <span class="muted">Control</span></span>
+    </a>
+    <div class="top-actions">
+      <span id="connectionBadge" class="connection-badge" role="status">Not connected</span>
+      <button id="logoutButton" class="button button-quiet" type="button" hidden>Logout</button>
+    </div>
+  </header>
+
+  <main class="page-shell">
+    <section id="loginPanel" class="login-panel panel" aria-labelledby="loginTitle">
+      <div class="eyebrow">REMOTE CONTROLLER</div>
+      <h1 id="loginTitle">Connect to your bell</h1>
+      <p class="muted">Securely connect to your MQTT broker. Credentials are kept only for this browser session.</p>
+      <form id="loginForm" class="form-grid">
+        <label class="field field-wide">Broker host
+          <input id="brokerHost" name="host" type="text" autocomplete="off" placeholder="your-endpoint.region.emqxsl.com" aria-describedby="brokerDefaults" required>
+        </label>
+        <p id="brokerDefaults" class="fine-print field-wide">Secure WebSocket defaults: WSS, port 8084, path /mqtt.</p>
+        <label class="field">Username
+          <input id="brokerUsername" name="username" type="text" autocomplete="username" required>
+        </label>
+        <label class="field">Password
+          <input id="brokerPassword" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="field field-wide">Device ID
+          <input id="deviceIdInput" name="deviceId" type="text" maxlength="48" autocomplete="off" required>
+        </label>
+        <label class="check-row field-wide"><input id="rememberDevice" type="checkbox"> Remember device ID on this browser</label>
+        <p id="loginError" class="inline-error field-wide" role="alert" hidden></p>
+        <button id="connectButton" class="button button-primary field-wide" type="submit">Connect securely</button>
+      </form>
+      <p class="fine-print">Connection uses secure WebSockets (WSS). Never enter credentials on a shared or untrusted device.</p>
+    </section>
+
+    <section id="application" hidden>
+      <div id="mockNotice" class="notice notice-info" hidden>Mock mode is active. Changes are simulated in this browser and are not sent to a device.</div>
+      <div class="page-heading">
+        <div>
+          <div class="eyebrow">SCHOOL BELL CONTROLLER</div>
+          <h1>Overview</h1>
+          <p id="deviceSummary" class="muted">Waiting for the device…</p>
+        </div>
+        <div class="heading-meta">
+          <span class="status-pip" id="deviceStatusPip" aria-hidden="true"></span>
+          <span id="lastSeen">Waiting for status</span>
+        </div>
+      </div>
+      <div id="offlineNotice" class="notice notice-warning" role="status" hidden>
+        The device is offline. The schedule remains on the controller; remote changes and ring commands are disabled until it reconnects.
+      </div>
+
+      <section class="dashboard-grid" aria-label="Device overview">
+        <article class="panel clock-card">
+          <div class="card-topline"><span class="eyebrow">DEVICE TIME</span><span id="weekday" class="weekday-label">—</span></div>
+          <div id="deviceClock" class="digital-clock" aria-live="off">--:--:--</div>
+          <div id="deviceDate" class="muted">Waiting for device status</div>
+          <div id="noBellsBanner" class="notice notice-warning compact" hidden>No bells today</div>
+          <div class="next-bell">
+            <span class="eyebrow">NEXT BELL TODAY</span>
+            <strong id="nextBell">Waiting for schedule…</strong>
+          </div>
+        </article>
+        <article class="panel stat-card">
+          <span class="stat-icon" aria-hidden="true">◉</span>
+          <span class="eyebrow">WIFI SIGNAL</span>
+          <strong id="wifiSignal" class="stat-value">—</strong>
+          <span id="wifiQuality" class="muted">Waiting for device</span>
+        </article>
+        <article class="panel stat-card">
+          <span class="stat-icon" aria-hidden="true">↗</span>
+          <span class="eyebrow">UPTIME</span>
+          <strong id="uptime" class="stat-value">—</strong>
+          <span id="firmware" class="muted">Firmware —</span>
+        </article>
+      </section>
+
+      <section class="panel quick-panel" aria-labelledby="quickTitle">
+        <div class="section-heading">
+          <div><div class="eyebrow">MANUAL CONTROL</div><h2 id="quickTitle">Quick actions</h2></div>
+        </div>
+        <div class="quick-actions">
+          <form id="ringForm" class="ring-control">
+            <label class="field">Ring duration (seconds)
+              <input id="ringSeconds" type="number" min="1" max="255" value="5" required>
+            </label>
+            <button id="ringButton" class="button button-primary" type="submit">Ring now</button>
+          </form>
+          <button id="stopButton" class="button button-danger" type="button">Stop ringing</button>
+          <button id="syncTimeButton" class="button button-secondary" type="button">Sync device time</button>
+          <button id="refreshButton" class="button button-secondary" type="button">Refresh device data</button>
+        </div>
+      </section>
+
+      <nav class="tabs" aria-label="Controller sections">
+        <button class="tab-button active" type="button" data-tab="schedule">Schedule</button>
+        <button class="tab-button" type="button" data-tab="holidays">Holidays</button>
+        <button class="tab-button" type="button" data-tab="history">Activity</button>
+        <button class="tab-button" type="button" data-tab="settings">Settings</button>
+      </nav>
+
+      <section id="tab-schedule" class="tab-panel">
+        <section class="panel">
+          <div class="section-heading">
+            <div><div class="eyebrow">TIMETABLE</div><h2>Bell schedule <span id="bellCount" class="count-pill">—</span></h2></div>
+            <div class="heading-buttons">
+              <button id="exportButton" class="button button-secondary" type="button">Export</button>
+              <button id="importButton" class="button button-secondary" type="button">Import</button>
+              <button id="addBellButton" class="button button-primary" type="button">Add bell</button>
+            </div>
+          </div>
+          <div class="filters">
+            <label class="field">Filter day
+              <select id="dayFilter">
+                <option value="all">All days</option>
+                <option value="0">Every day</option>
+                <option value="8">Monday–Saturday</option>
+                <option value="1">Monday</option><option value="2">Tuesday</option>
+                <option value="3">Wednesday</option><option value="4">Thursday</option>
+                <option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option>
+              </select>
+            </label>
+            <label class="field search-field">Search bells
+              <input id="bellSearch" type="search" placeholder="Search name or time">
+            </label>
+            <button id="bulkDeleteButton" class="button button-danger" type="button" disabled>Delete selected</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th><span class="sr-only">Select</span></th><th>Day</th><th>Time</th><th>Name</th><th>Pattern</th><th>Actions</th></tr></thead>
+              <tbody id="bellsTableBody"><tr><td colspan="6" class="empty-state">Waiting for retained bell schedule…</td></tr></tbody>
+            </table>
+          </div>
+          <p class="table-note">Sunday bells never ring because Sunday is treated as a holiday by the firmware.</p>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><div class="eyebrow">WEEK AT A GLANCE</div><h2>Weekly view</h2></div></div>
+          <div id="weeklyView" class="weekly-grid" aria-label="Weekly bell schedule"><p class="empty-state">Waiting for schedule…</p></div>
+        </section>
+        <section class="panel">
+          <div class="section-heading"><div><div class="eyebrow">LOCAL TIMETABLES</div><h2>Presets</h2></div></div>
+          <div class="preset-controls">
+            <label class="field">Preset name <input id="presetName" maxlength="40" placeholder="e.g. Half day"></label>
+            <button id="savePresetButton" class="button button-secondary" type="button">Save current schedule</button>
+            <label class="field">Saved presets <select id="presetSelect"><option value="">Choose a preset</option></select></label>
+            <button id="applyPresetButton" class="button button-danger" type="button">Apply preset</button>
+            <button id="deletePresetButton" class="button button-quiet" type="button">Delete preset</button>
+          </div>
+          <p class="table-note">Applying a preset clears the device schedule and re-adds its bells sequentially.</p>
+          <div id="presetProgress" class="progress-row" hidden><progress max="100" value="0"></progress><span></span><button class="button button-quiet" data-stop="preset" type="button">Stop</button></div>
+        </section>
+      </section>
+
+      <section id="tab-holidays" class="tab-panel" hidden>
+        <section class="panel">
+          <div class="section-heading"><div><div class="eyebrow">ANNUAL DATES</div><h2>Holidays <span id="holidayCount" class="count-pill">—</span></h2></div></div>
+          <p class="muted">Holidays repeat every year. The controller does not ring scheduled bells on these dates.</p>
+          <form id="holidayForm" class="inline-form">
+            <label class="field">Add holiday date <input id="holidayDate" type="date" required></label>
+            <button class="button button-primary" type="submit">Add holiday</button>
+          </form>
+          <div class="range-helper">
+            <h3>Add a date range</h3>
+            <p class="table-note">This creates one annual holiday entry for every day in the range. Check the 10-holiday limit first.</p>
+            <form id="holidayRangeForm" class="inline-form">
+              <label class="field">From <input id="rangeStart" type="date" required></label>
+              <label class="field">Through <input id="rangeEnd" type="date" required></label>
+              <button class="button button-secondary" type="submit">Add date range</button>
+            </form>
+          </div>
+          <div id="holidayList" class="holiday-list"><p class="empty-state">Waiting for retained holiday list…</p></div>
+        </section>
+      </section>
+
+      <section id="tab-history" class="tab-panel" hidden>
+        <section class="panel">
+          <div class="section-heading"><div><div class="eyebrow">THIS BROWSER</div><h2>Activity log</h2></div>
+            <div class="heading-buttons"><button id="exportHistoryButton" class="button button-secondary" type="button">Export log</button><button id="clearHistoryButton" class="button button-quiet" type="button">Clear log</button></div>
+          </div>
+          <label class="field history-filter">Filter activity
+            <select id="historyFilter"><option value="all">Everything</option><option value="command">Commands</option><option value="connection">Connection events</option></select>
+          </label>
+          <div class="table-wrap"><table><thead><tr><th>Time</th><th>Type</th><th>Activity</th><th>Result</th></tr></thead><tbody id="historyBody"><tr><td colspan="4" class="empty-state">No local activity yet.</td></tr></tbody></table></div>
+        </section>
+      </section>
+
+      <section id="tab-settings" class="tab-panel" hidden>
+        <section class="panel">
+          <div class="section-heading"><div><div class="eyebrow">PREFERENCES</div><h2>Settings</h2></div></div>
+          <form id="settingsForm" class="settings-grid">
+            <label class="field">Device ID
+              <input id="settingsDeviceId" type="text" maxlength="48" required>
+            </label>
+            <label class="field">Theme
+              <select id="themeSelect"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+            </label>
+            <label class="field">Time display
+              <select id="timeFormat"><option value="24">24-hour</option><option value="12">12-hour</option></select>
+            </label>
+            <button class="button button-primary align-end" type="submit">Save settings</button>
+          </form>
+        </section>
+        <section class="panel danger-zone">
+          <div class="section-heading"><div><div class="eyebrow">DANGER ZONE</div><h2>Clear device schedule</h2></div></div>
+          <p>This permanently removes all bells and holidays stored on the controller. Type <strong>CLEAR</strong> to confirm.</p>
+          <form id="clearAllForm" class="inline-form">
+            <label class="field">Confirmation <input id="clearConfirmation" type="text" autocomplete="off" placeholder="Type CLEAR"></label>
+            <button id="clearAllButton" class="button button-danger" type="submit">Clear all bells and holidays</button>
+          </form>
+        </section>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="bellDialog" class="app-dialog">
+    <form id="bellForm" method="dialog">
+      <div class="dialog-heading"><div><div class="eyebrow">SCHEDULE EDITOR</div><h2 id="bellDialogTitle">Add bell</h2></div><button class="icon-button" value="cancel" aria-label="Close dialog">×</button></div>
+      <input id="bellIndex" type="hidden">
+      <label class="field">Day
+        <select id="bellDay" required>
+          <option value="0">Every day</option><option value="8">Monday–Saturday</option>
+          <option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option>
+          <option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option>
+        </select>
+      </label>
+      <p id="sundayWarning" class="inline-warning" hidden>Sunday is treated as a holiday by the firmware, so this bell will never ring.</p>
+      <label class="field">Time <input id="bellTime" type="time" required></label>
+      <label class="field">Bell name <input id="bellName" type="text" maxlength="8" pattern="[A-Za-z0-9 ]{1,8}" required autocomplete="off"><small>Up to 8 letters, digits or spaces.</small></label>
+      <label class="field">Pattern
+        <select id="bellPattern"><option value="0">Continuous</option><option value="1">Pulsed</option></select>
+      </label>
+      <div id="continuousFields" class="field">
+        <label class="field">Duration (seconds) <input id="bellDuration" type="number" min="1" max="255" value="5"></label>
+      </div>
+      <div id="pulsedFields" class="field" hidden>
+        <label class="field">Number of pulses <input id="bellPulses" type="number" min="1" max="20" value="3"></label>
+        <label class="field">Pulse ON time (ms) <input id="bellPulseMs" type="number" min="50" max="5000" step="1" value="500"></label>
+      </div>
+      <p id="bellFormError" class="inline-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Cancel</button><button id="saveBellButton" class="button button-primary" type="submit" value="save">Save bell</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="importDialog" class="app-dialog">
+    <form id="importForm" method="dialog">
+      <div class="dialog-heading"><div><div class="eyebrow">SCHEDULE TRANSFER</div><h2>Import timetable</h2></div><button class="icon-button" value="cancel" aria-label="Close dialog">×</button></div>
+      <p class="muted">Select a JSON export or CSV file. Imported bells are added sequentially; existing bells are not removed.</p>
+      <label class="field">Schedule file <input id="importFile" type="file" accept=".json,.csv,application/json,text/csv" required></label>
+      <div id="importPreview" class="import-preview" aria-live="polite">Choose a file to preview it.</div>
+      <p id="importError" class="inline-error" role="alert" hidden></p>
+      <div id="importProgress" class="progress-row" hidden><progress max="100" value="0"></progress><span></span><button class="button button-quiet" data-stop="import" type="button">Stop</button></div>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Cancel</button><button id="startImportButton" class="button button-primary" type="button" disabled>Import bells</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="exportDialog" class="app-dialog">
+    <form method="dialog">
+      <div class="dialog-heading"><div><div class="eyebrow">SCHEDULE TRANSFER</div><h2>Export schedule</h2></div><button class="icon-button" value="cancel" aria-label="Close dialog">×</button></div>
+      <p>Download the current retained bells and holidays as a file.</p>
+      <div class="dialog-actions"><button id="exportJsonButton" class="button button-secondary" type="button">Download JSON</button><button id="exportCsvButton" class="button button-primary" type="button">Download CSV</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="confirmDialog" class="app-dialog confirm-dialog">
+    <form method="dialog">
+      <div class="dialog-heading"><div><div class="eyebrow">PLEASE CONFIRM</div><h2 id="confirmTitle">Confirm action</h2></div><button class="icon-button" value="cancel" aria-label="Close dialog">×</button></div>
+      <p id="confirmMessage"></p>
+      <div class="dialog-actions"><button class="button button-quiet" value="cancel">Cancel</button><button id="confirmAccept" class="button button-danger" value="confirm">Continue</button></div>
+    </form>
+  </dialog>
+
+  <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
